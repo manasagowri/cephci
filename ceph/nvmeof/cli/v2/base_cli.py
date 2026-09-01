@@ -54,9 +54,18 @@ KEY_MAP = {
     "sort_by": "sort-by",
     "no_header": "no-header",
     "with_timestamp": "with-timestamp",
-    # BYOK LUKS encryption (9.2+)
-    # The CLI flags use hyphens: --encryption-format, --encryption-algorithm, --key-id
-    # No translation needed — pass through as-is.
+    # BYOK LUKS encryption (9.2+) — hyphen CLI flags pass through; snake_case
+    # callers are remapped. KMIP endpoint helpers use name/address/port.
+    "encryption-format": "encryption_format",
+    "encryption_format": "encryption_format",
+    "key-id": "key_id",
+    "key_id": "key_id",
+    "kmip-name": "name",
+    "kmip_name": "name",
+    "kmip-address": "address",
+    "kmip_address": "address",
+    "kmip-port": "port",
+    "kmip_port": "port",
 }
 
 
@@ -107,7 +116,10 @@ class BaseCLI:
         top samples.
         """
         base_cmd_args = kwargs.get("base_cmd_args", {})
-        cmd_args = kwargs.get("args", {})
+        cmd_args = kwargs.get("args", {}) or {}
+        positional_args = kwargs.get("positional_args") or kwargs.get("pos_args") or []
+        if isinstance(positional_args, str):
+            positional_args = [positional_args]
         ceph_version = self.get_ceph_version()
 
         if not cmd_args.get("gw_group"):
@@ -141,13 +153,19 @@ class BaseCLI:
             ):
                 cmd_args[key] = f"'{val}'"
 
-        return [
+        command = [
             self.BASE_CMD,
             entity,
             action,
-            config_dict_to_string(cmd_args),
-            config_dict_to_string(base_cmd_args),
         ]
+        command.extend(str(arg) for arg in positional_args)
+        command.extend(
+            [
+                config_dict_to_string(cmd_args),
+                config_dict_to_string(base_cmd_args),
+            ]
+        )
+        return [part for part in command if part]
 
     @substitute_keys(KEY_MAP)
     def run_nvme_cli(self, entity, action, **kwargs):

@@ -109,9 +109,9 @@ class CephAdmin(BootstrapMixin, ShellMixin, RegistryLoginMixin):
         if hotfix_repo:
             cmd = f"curl -o /etc/yum.repos.d/rh_hotfix_repo.repo {hotfix_repo}"
         elif repo:
-            cmd = f"yum-config-manager --add-repo {repo}"
+            cmd = f"yum config-manager --add-repo {repo}"
         elif base_url.endswith(".repo"):
-            cmd = f"yum-config-manager --add-repo {base_url}"
+            cmd = f"yum config-manager --add-repo {base_url}"
         else:
             if not base_url.endswith("/"):
                 base_url += "/"
@@ -119,7 +119,7 @@ class CephAdmin(BootstrapMixin, ShellMixin, RegistryLoginMixin):
                 base_url += "Tools"
             else:
                 base_url += "compose/Tools/x86_64/os/"
-            cmd = f"yum-config-manager --add-repo {base_url}"
+            cmd = f"yum config-manager --add-repo {base_url}"
 
         logger.info(f"Adding tool repo on all nodes: {cmd}")
 
@@ -205,7 +205,7 @@ class CephAdmin(BootstrapMixin, ShellMixin, RegistryLoginMixin):
             )
             node.exec_command(
                 sudo=True,
-                cmd=f"yum-config-manager --add-repo {public_repo_url}",
+                cmd=f"yum config-manager --add-repo {public_repo_url}",
                 check_ec=False,
             )
             node.exec_command(
