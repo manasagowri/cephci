@@ -425,29 +425,31 @@ class CephEsxiNode:
             private_key_file_path=self.private_key,
         )
         self.rssh = self.root_connection.get_client
-        try:
-            _, _out, err = self.rssh().exec_command(command="id -u cephuser")
-            if err.readlines():
-                self._create_user(name="cephuser")
-            else:
-                LOG.debug("Reusing existing user account of cephuser.")
-        except BaseException:  # noqa: BLE001
-            self._create_user(name="cephuser")
+        # Templates often already have cephuser; still install the deploy key.
+        self._ensure_cephuser()
 
         self.rssh().exec_command(
             'echo "cephuser ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/cephuser'
         )
         self.rssh().exec_command(command="touch /ceph-qa-ready")
 
-    def _create_user(self, name: str = "cephuser") -> None:
-        LOG.info("Creating user account with %s ...", name)
-        self.rssh().exec_command(command=f"useradd {name}")
-        key_file = "~/.ssh/authorized_keys"
-        create_dir = f"install -d -m 700  -o {name} -g {name} /home/{name}/.ssh"
-        copy_file = f"install -m 600 -o {name} -g {name} {key_file} /home/{name}/.ssh/"
-        bash_script = f"if [ -f {key_file} ] ; then {create_dir}; {copy_file} ; fi"
-        self.rssh().exec_command(command=f"chown {name}:{name} /home/{name}")
-        self.rssh().exec_command(command=bash_script)
+    def _ensure_cephuser(self, name: str = "cephuser") -> None:
+        """Create cephuser if needed and always authorize the deploy key."""
+        LOG.info("Ensuring %s account and deploy key on %s", name, self.ip_address)
+        self.rssh().exec_command(
+            command=(
+                f"id -u {name} >/dev/null 2>&1 || "
+                f"useradd -m -s /bin/bash {name}"
+            )
+        )
+        self.rssh().exec_command(
+            command=(
+                f"install -d -m 700 -o {name} -g {name} /home/{name}/.ssh && "
+                f"install -m 600 -o {name} -g {name} /root/.ssh/authorized_keys "
+                f"/home/{name}/.ssh/authorized_keys && "
+                f"chown -R {name}:{name} /home/{name}"
+            )
+        )
 
     def shutdown(self, wait: bool = False) -> None:
         raise NotImplementedError("ESXi node shutdown is not implemented.")
