@@ -16,5 +16,6 @@ instance:
     memory_mb: 16384
     # Default size (GB) for each extra disk created from no-of-volumes
     disk-size: 20
-    # SSH private key authorized on the template (or set ESXI_ROOT_KEY)
-    private_key: ~/.ssh/id_rsa
+    # Deploy key used after password bootstrap (ESXI_ROOT_PASSWORD).
+    # Set ESXI_ROOT_PASSWORD so cephci can authorize this key on first login.
+    private_key: ~/.ssh/id_ed25519_esxi_deploy

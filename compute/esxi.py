@@ -14,7 +14,10 @@ import subprocess
 import time
 from copy import deepcopy
 from os.path import expanduser
+from pathlib import Path
 from typing import List, Optional
+
+import paramiko
 
 from ceph.ceph import SSHConnectionManager
 from cli.exceptions import ConfigError, ResourceNotFoundError
@@ -28,9 +31,98 @@ PRIVATE_LAST_MIN = 51
 PRIVATE_LAST_MAX = 200
 VCENTER_CLONE_ON_HOST = "10.64.0.252"
 DEFAULT_SUBNET = "172.16.200.0/24"
+DEFAULT_DEPLOY_KEY = "~/.ssh/id_ed25519_esxi_deploy"
 IP_WAIT_ATTEMPTS = 90
 IP_WAIT_INTERVAL = 10
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+
+
+def ensure_deploy_key(private_key_path: str | None = None) -> str:
+    """Return a private key path, generating an ed25519 deploy key if needed."""
+    path = expanduser(private_key_path or DEFAULT_DEPLOY_KEY)
+    pub = f"{path}.pub"
+    if not os.path.exists(path):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                "ssh-keygen",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-f",
+                path,
+                "-C",
+                "cephci-esxi-deploy",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        LOG.info("Created ESXi deploy key at %s", path)
+    if not os.path.exists(pub):
+        out = subprocess.run(
+            ["ssh-keygen", "-y", "-f", path],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        Path(pub).write_text(out.stdout.strip() + "\n")
+    return path
+
+
+def authorize_key_with_password(
+    ip: str,
+    password: str,
+    public_key: str,
+    username: str = "root",
+    timeout: int = 120,
+) -> None:
+    """Install ``public_key`` on the guest using root password auth once.
+
+    CephCI SSH is key-only after this; password is only for first access to
+    templates that ship without the runner's authorized_keys.
+    """
+    end = time.time() + timeout
+    last_err: Exception | None = None
+    while time.time() < end:
+        client = paramiko.SSHClient()
+        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        try:
+            client.connect(
+                hostname=ip,
+                username=username,
+                password=password,
+                allow_agent=False,
+                look_for_keys=False,
+                timeout=15,
+            )
+            cmd = (
+                "mkdir -p /root/.ssh && chmod 700 /root/.ssh && "
+                "touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && "
+                f"grep -qxF {json.dumps(public_key.strip())} /root/.ssh/authorized_keys || "
+                f"echo {json.dumps(public_key.strip())} >> /root/.ssh/authorized_keys"
+            )
+            _stdin, stdout, stderr = client.exec_command(cmd)
+            rc = stdout.channel.recv_exit_status()
+            if rc != 0:
+                raise EsxiPlanError(
+                    f"Failed to authorize key on {ip}: {stderr.read().decode()}"
+                )
+            LOG.info("Authorized deploy key on %s via password bootstrap", ip)
+            return
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+            LOG.warning("Password bootstrap SSH to %s failed: %s", ip, exc)
+            time.sleep(5)
+        finally:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
+    raise EsxiPlanError(
+        f"Could not authorize SSH key on {ip} with ESXI_ROOT_PASSWORD: {last_err}"
+    )
 
 
 class EsxiPlanError(ValueError):
@@ -303,14 +395,29 @@ class CephEsxiNode:
         self.keypair: Optional[str] = None
         self.params = params
         self.location = params.get("location")
-        self.private_key = params.get("root_private_key")
-        if not self.private_key:
-            raise ResourceNotFoundError(
-                f"No 'root_private_key' configured for ESXi node "
-                f"{self.params.get('ip')}. Set cluster/node root_private_key "
-                f"or ESXI_ROOT_KEY."
+        self.private_key = expanduser(
+            params.get("root_private_key") or ensure_deploy_key()
+        )
+        password = (
+            params.get("root_password")
+            or os.environ.get("ESXI_ROOT_PASSWORD")
+            or os.environ.get("TEMPLATE_ROOT_PASSWORD")
+        )
+        if password:
+            pub = Path(f"{self.private_key}.pub")
+            if not pub.exists():
+                ensure_deploy_key(self.private_key)
+            authorize_key_with_password(
+                self.params.get("ip"),
+                password,
+                pub.read_text().strip(),
             )
-        self.private_key = expanduser(self.private_key)
+        elif not os.path.exists(self.private_key):
+            raise ResourceNotFoundError(
+                f"No SSH key at {self.private_key} for ESXi node "
+                f"{self.params.get('ip')}. Set ESXI_ROOT_PASSWORD to bootstrap "
+                f"keys onto the guest, or point private_key at an authorized key."
+            )
         self.root_connection = SSHConnectionManager(
             self.params.get("ip"),
             "root",

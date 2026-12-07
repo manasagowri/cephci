@@ -246,12 +246,21 @@ def create_esxi_ceph_nodes(cluster_conf, run_id, instances_name=None, inventory=
     default_disk_size = int(
         ceph_cluster.get("disk-size", create.get("disk-size", 20)) or 20
     )
+    from compute.esxi import ensure_deploy_key
+
     root_key = (
         ceph_cluster.get("root_private_key")
         or create.get("private_key")
         or create.get("root_private_key")
         or os.environ.get("ESXI_ROOT_KEY")
         or os.environ.get("ROOT_PRIVATE_KEY")
+        or ensure_deploy_key()
+    )
+    root_password = (
+        ceph_cluster.get("root_password")
+        or create.get("root_password")
+        or os.environ.get("ESXI_ROOT_PASSWORD")
+        or os.environ.get("TEMPLATE_ROOT_PASSWORD")
     )
     subnet = (ceph_cluster.get("networks") or {}).get("public", [ESXI_DEFAULT_SUBNET])[
         0
@@ -308,6 +317,7 @@ def create_esxi_ceph_nodes(cluster_conf, run_id, instances_name=None, inventory=
             "ip": ip,
             "hostname": vm_name,
             "root_private_key": key_path,
+            "root_password": root_password,
             "role": role,
             "volumes": volumes,
             "subnet": subnet,

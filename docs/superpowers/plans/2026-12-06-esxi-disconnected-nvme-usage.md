@@ -6,13 +6,14 @@ Run from `cephprireg` (`10.64.0.248`).
 
 ```bash
 export GOVC_PASSWORD=...          # or SSHPASS
-export GOVC_USERNAME=root         # when cloning on ESXi host
-export ESXI_ROOT_KEY=~/.ssh/id_rsa
+export GOVC_USERNAME=administrator@vsphere.local
+export ESXI_ROOT_PASSWORD=...     # template root password; used once to install deploy key
 export PRIVATE_REG_USERNAME=...
 export PRIVATE_REG_PASSWORD=...
 export IBM_ENTITLEMENT_KEY=...    # source registry login
 export IMAGES='["cp.icr.io/cp/ibm-ceph/ceph-9-rhel9:latest"]'  # optional extras
 ```
+
 
 ## Inventory (template / datastore / sizing)
 
