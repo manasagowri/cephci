@@ -21,14 +21,35 @@ DEFAULT_REGISTRY_PORT = "5000"
 DEFAULT_DOCKER_REGISTRY_IMAGE = "registry.redhat.io/rhel8/registry:2"
 
 
+def _redact_cmd(cmd: list[str]) -> str:
+    """Join a command for logs with credential flags masked."""
+    redacted: list[str] = []
+    hide_next = False
+    for part in cmd:
+        if hide_next:
+            redacted.append("<masked>")
+            hide_next = False
+            continue
+        if part in {"--dest-creds", "--src-creds", "--password", "-p"}:
+            redacted.append(part)
+            hide_next = True
+            continue
+        if part.startswith(("--dest-creds=", "--src-creds=", "--password=")):
+            key, _, _val = part.partition("=")
+            redacted.append(f"{key}=<masked>")
+            continue
+        redacted.append(part)
+    return " ".join(redacted)
+
+
 def _run(cmd: list[str], check: bool = True, env: Optional[dict] = None) -> str:
-    LOG.info("exec: %s", " ".join(cmd))
+    LOG.info("exec: %s", _redact_cmd(cmd))
     proc = subprocess.run(
         cmd, capture_output=True, text=True, check=False, env=env or os.environ.copy()
     )
     if check and proc.returncode != 0:
         raise RuntimeError(
-            f"Command failed ({proc.returncode}): {' '.join(cmd)}\n"
+            f"Command failed ({proc.returncode}): {_redact_cmd(cmd)}\n"
             f"{proc.stderr or proc.stdout}"
         )
     return (proc.stdout or "").strip()
