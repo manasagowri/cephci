@@ -5,7 +5,6 @@
 globals:
   - ceph-cluster:
       name: ceph
-      esxi_host: cali023
       networks:
         public:
           - 172.16.200.0/24

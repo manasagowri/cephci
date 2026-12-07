@@ -3,7 +3,6 @@
 globals:
   - ceph-cluster:
       name: ceph-rbd1
-      esxi_host: cali023
       networks:
         public:
           - 172.16.200.0/24
@@ -40,7 +39,6 @@ globals:
 
   - ceph-cluster:
       name: ceph-rbd2
-      esxi_host: cali024
       networks:
         public:
           - 172.16.200.0/24

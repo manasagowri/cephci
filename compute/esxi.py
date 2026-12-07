@@ -61,6 +61,19 @@ def vcenter_host(vcenter: str) -> str:
     return raw.split("/")[0].split(":")[0]
 
 
+# Management addresses for the private lab. Short names resolve to VLAN IPs
+# that do not serve the vSphere API.
+CALI_MGMT_IP = {
+    "cali021": "10.64.0.180",
+    "cali022": "10.64.0.181",
+    "cali023": "10.64.0.182",
+    "cali024": "10.64.0.183",
+    "cali025": "10.64.0.184",
+    "cali026": "10.64.0.185",
+    "cali027": "10.64.0.186",
+}
+
+
 def govc_env(url: str, username: str | None = None) -> dict:
     password = os.environ.get("GOVC_PASSWORD") or os.environ.get("SSHPASS")
     if not password:
@@ -75,6 +88,22 @@ def govc_env(url: str, username: str | None = None) -> dict:
     return env
 
 
+def placement_host(esxi_host: str) -> str:
+    """Return the ESXi management address govc -host should use."""
+    raw = (esxi_host or "").strip()
+    return CALI_MGMT_IP.get(raw.lower(), raw)
+
+
+def api_endpoint() -> tuple[str, str | None]:
+    """vCenter API from GOVC_URL. Placement host is not the API endpoint."""
+    raw = os.environ.get("GOVC_URL", "").strip()
+    if not raw:
+        raise EsxiPlanError(
+            "Set GOVC_URL to the vCenter address (for example 10.64.0.250)"
+        )
+    return govc_url(raw), None
+
+
 def clone_commands(
     name: str,
     template: str,
@@ -83,6 +112,7 @@ def clone_commands(
     volume_count: int,
     volume_size_gb: int,
     datastore: str,
+    host: str | None = None,
 ) -> list[list[str]]:
     """govc commands to clone one guest. Never customizes a password."""
     guest = validate_guest_name(name)
@@ -97,19 +127,20 @@ def clone_commands(
     if volume_count and volume_size_gb < 1:
         raise EsxiPlanError("Volume size must be at least 1 GB")
 
-    commands = [
-        [
-            "govc",
-            "vm.clone",
-            f"-vm={template_name}",
-            f"-ds={store}",
-            "-on=false",
-            f"-c={vcpu}",
-            f"-m={memory_mb}",
-            f"-net={PORT_GROUP}",
-            guest,
-        ],
+    clone = [
+        "govc",
+        "vm.clone",
+        f"-vm={template_name}",
+        f"-ds={store}",
+        "-on=false",
+        f"-c={vcpu}",
+        f"-m={memory_mb}",
+        f"-net={PORT_GROUP}",
     ]
+    if host:
+        clone.append(f"-host={placement_host(host)}")
+    clone.append(guest)
+    commands = [clone]
     for index in range(volume_count):
         commands.append(
             [
@@ -130,7 +161,8 @@ def clone_commands(
             "ethernet-0",
         ]
     )
-    commands.append(["govc", "device.connect", f"-vm={guest}", "ethernet-0"])
+    # Customize resets the NIC to disconnected. Connect after customize and
+    # again after power-on so DHCP can answer.
     commands.append(
         [
             "govc",
@@ -142,7 +174,9 @@ def clone_commands(
             "dhcp",
         ]
     )
+    commands.append(["govc", "device.connect", f"-vm={guest}", "ethernet-0"])
     commands.append(["govc", "vm.power", "-on", guest])
+    commands.append(["govc", "device.connect", f"-vm={guest}", "ethernet-0"])
     return commands
 
 
@@ -211,38 +245,20 @@ def run_govc(cmd: list[str], env: dict, check: bool = True) -> str:
 
 
 def resolve_clone_url(esxi_host: str) -> tuple[str, str | None]:
-    """Return (GOVC_URL, optional ESXi username override).
-
-    When conf points at the lab vCenter and hosts are disconnected, clone
-    directly on the ESXi host (ESXI_URL or the conf esxi_host itself).
-    """
-    url = govc_url(esxi_host)
-    if vcenter_host(esxi_host) != VCENTER_CLONE_ON_HOST:
-        return url, None
-
-    try:
-        env = govc_env(url)
-        payload = json.loads(run_govc(["govc", "host.info", "-json"], env) or "{}")
-    except Exception as exc:  # noqa: BLE001
-        LOG.warning("Could not read host connection state: %s", exc)
-        return url, None
-
-    if not hosts_disconnected(payload):
-        return url, None
-
-    fallback = os.environ.get("ESXI_URL", "").strip() or esxi_host
-    LOG.info(
-        "Cloning on ESXi host %s because vCenter hosts are disconnected",
-        fallback,
-    )
-    return govc_url(fallback), os.environ.get("ESXI_USERNAME", "root")
+    """Return the vCenter API URL. esxi_host is placement, not the API."""
+    _ = esxi_host
+    return api_endpoint()
 
 
 def wait_for_private_ip(name: str, env: dict) -> str:
     LOG.info("Waiting for a %s DHCP address on %s", PORT_GROUP, name)
     for attempt in range(IP_WAIT_ATTEMPTS):
         try:
-            output = run_govc(["govc", "vm.ip", "-a", "-v4", name], env, check=False)
+            output = run_govc(
+                ["govc", "vm.ip", "-wait=5s", "-a", "-v4", name],
+                env,
+                check=False,
+            )
         except EsxiPlanError:
             output = ""
         addresses = output.split()
@@ -394,6 +410,7 @@ def create_esxi_vm(
         volume_count,
         volume_size_gb,
         datastore,
+        host=esxi_host,
     ):
         run_govc(command, env)
     return wait_for_private_ip(name, env)
