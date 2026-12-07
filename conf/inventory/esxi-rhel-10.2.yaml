@@ -7,13 +7,13 @@ id: rhel
 instance:
   create:
     # govc clone source VM / template name on the ESXi host or vCenter
-    esxi_template: REPLACE_RHEL102_TEMPLATE
+    esxi_template: T_rhel10_2_cali026
     # Datastore that holds the clone and extra disks
-    esxi_datastore: REPLACE_DATASTORE
+    esxi_datastore: datastore3_cali026
     # Default ESXi host (cluster conf esxi_host overrides this)
-    esxi_host: cali023
+    esxi_host: cali026
     vcpu: 4
-    memory_mb: 16384
+    memory_mb: 32768
     # Default size (GB) for each extra disk created from no-of-volumes
     disk-size: 20
     # Deploy key used after password bootstrap (ESXI_ROOT_PASSWORD).
