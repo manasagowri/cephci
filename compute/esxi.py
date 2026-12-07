@@ -524,7 +524,14 @@ def create_esxi_vm(
 
 
 def discover_cephprireg_private_ip() -> str:
-    """Discover this host's 172.16.200 address (registry / jump)."""
+    """Discover this host's 172.16.200 address (registry / jump).
+
+    Unlike guest DHCP checks, the registry may use any address on the
+    private subnet (cephprireg is typically 172.16.200.2).
+    """
+    override = os.environ.get("CEPHPRIREG_PRIVATE_IP", "").strip()
+    if override:
+        return override
     proc = subprocess.run(
         ["ip", "-4", "-o", "addr", "show"],
         capture_output=True,
@@ -536,11 +543,8 @@ def discover_cephprireg_private_ip() -> str:
             if "/" not in token:
                 continue
             ip = token.split("/", 1)[0]
-            if acceptable_private_ip([ip]):
+            if ip.startswith(PRIVATE_PREFIX) and not ip.endswith(".0"):
                 return ip
-    override = os.environ.get("CEPHPRIREG_PRIVATE_IP", "").strip()
-    if override:
-        return override
     raise ConfigError(
         "Could not discover cephprireg private IP on 172.16.200.0/24. "
         "Set CEPHPRIREG_PRIVATE_IP."
