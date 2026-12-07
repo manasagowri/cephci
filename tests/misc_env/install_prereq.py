@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 import re
 import time
 
@@ -80,7 +81,7 @@ def run(**kw):
     ceph_nodes = kw.get("ceph_nodes")
 
     # skip subscription manager if testing beta RHEL
-    config = kw.get("config")
+    config = kw.get("config") or {}
     skip_subscription = config.get("skip_subscription", False)
     enable_eus = config.get("enable_eus", False)
     repo = config.get("add-repo", False)
@@ -92,6 +93,14 @@ def run(**kw):
 
     # Extract test_data from kw
     test_data = kw.get("test_data", None)
+
+    # ESXi private-lab guests have no CDN path; use cephprireg mirrors.
+    if cloud_type == "esxi" or (test_data or {}).get("esxi_disconnected"):
+        skip_subscription = True
+        skip_enabling_rhel_rpms = True
+        log.info(
+            "ESXi disconnected mode: skipping CDN subscription and RHEL CDN repos"
+        )
 
     # Validate podman auth file once before parallel execution
     podman_auth_file = config.get("podman_auth_file")
@@ -225,6 +234,8 @@ def install_prereq(
 
             else:
                 enable_rhel_rpms(ceph, distro_ver)
+        elif cloud_type == "esxi" or (test_data or {}).get("esxi_disconnected"):
+            _setup_esxi_yum_mirrors(ceph, test_data, config)
 
         if repo:
             setup_addition_repo(ceph, repo)
@@ -405,6 +416,53 @@ def setup_local_repos(ceph):
 
     log.info("Added local RHEL repos successfully")
     return True
+
+
+def _setup_esxi_yum_mirrors(ceph, test_data=None, config=None):
+    """Point the guest at cephprireg HTTP yum mirrors (RHEL + IBM Ceph)."""
+    config = config or {}
+    info = (test_data or {}).get("esxi_disconnected") or {}
+    private_ip = (
+        info.get("cephprireg_private_ip")
+        or os.environ.get("CEPHPRIREG_PRIVATE_IP")
+        or "172.16.200.2"
+    )
+    yum_base = (
+        config.get("yum_repo_base")
+        or info.get("yum_repo_base")
+        or os.environ.get("YUM_REPO_BASE")
+        or f"http://{private_ip}/repo/yum-repo"
+    ).rstrip("/")
+    ceph_repo = (
+        config.get("ibm_ceph_repo_base")
+        or info.get("ibm_ceph_repo_base")
+        or os.environ.get("IBM_CEPH_REPO_BASE")
+        or f"http://{private_ip}/repo/IBM-CEPH-9.10.0-202611292035.ci.0"
+    ).rstrip("/")
+
+    repos = {
+        "rhel-baseos": f"{yum_base}/rhel-10-for-x86_64-baseos-rpms",
+        "rhel-appstream": f"{yum_base}/rhel-10-for-x86_64-appstream-rpms",
+        "ibm-ceph": ceph_repo,
+    }
+    log.info("Configuring ESXi yum mirrors on %s from %s", ceph.hostname, yum_base)
+    ceph.exec_command(
+        sudo=True,
+        cmd="subscription-manager config --rhsm.manage_repos=0 || true",
+    )
+    for name, baseurl in repos.items():
+        repo = (
+            f"[{name}]\n"
+            f"name={name} (cephprireg mirror)\n"
+            f"baseurl={baseurl}\n"
+            "enabled=1\n"
+            "gpgcheck=0\n"
+        )
+        ceph.exec_command(
+            sudo=True,
+            cmd=f"cat > /etc/yum.repos.d/{name}.repo <<'EOF'\n{repo}EOF",
+        )
+    ceph.exec_command(sudo=True, cmd="dnf clean all || yum clean all || true")
 
 
 def enable_rhel_rpms(ceph, distro_ver):

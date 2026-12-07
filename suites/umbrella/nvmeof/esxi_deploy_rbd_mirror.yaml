@@ -6,6 +6,9 @@ tests:
       desc: Setup phase to deploy the required pre-requisites on both clusters
       module: install_prereq.py
       abort-on-fail: true
+      config:
+        skip_subscription: true
+        skip_enabling_rhel_rpms: true
 
   - test:
       name: setup ESXi disconnected registry access

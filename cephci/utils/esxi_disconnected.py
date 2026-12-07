@@ -151,6 +151,14 @@ def mirror_images_to_local_registry(
         mirrored.append(dest)
         LOG.info("Mirrored %s -> %s", src, dest)
 
+    yum_repo_base = (
+        os.environ.get("YUM_REPO_BASE")
+        or f"http://{private_ip}/repo/yum-repo"
+    ).rstrip("/")
+    ibm_ceph_repo_base = (
+        os.environ.get("IBM_CEPH_REPO_BASE")
+        or f"http://{private_ip}/repo/IBM-CEPH-9.10.0-202611292035.ci.0"
+    ).rstrip("/")
     return {
         "registry_host": private_ip,
         "registry_port": dest_port,
@@ -159,6 +167,8 @@ def mirror_images_to_local_registry(
         "registry_password": dest_password,
         "images": mirrored,
         "cephprireg_private_ip": private_ip,
+        "yum_repo_base": yum_repo_base,
+        "ibm_ceph_repo_base": ibm_ceph_repo_base,
     }
 
 
@@ -215,16 +225,27 @@ def configure_guest_for_private_registry(
     )
 
     if yum_repo_base:
-        repo = f"""[ceph-disconnected]
-name=Ceph disconnected mirror
-baseurl={yum_repo_base}
-enabled=1
-gpgcheck=0
-"""
-        node.exec_command(
-            sudo=True,
-            cmd=f"cat > /etc/yum.repos.d/ceph-disconnected.repo <<'EOF'\n{repo}EOF",
-        )
+        yum_base = yum_repo_base.rstrip("/")
+        # Accept either a parent mirror dir or a single baseurl.
+        if yum_base.endswith("yum-repo"):
+            repo_map = {
+                "rhel-baseos": f"{yum_base}/rhel-10-for-x86_64-baseos-rpms",
+                "rhel-appstream": f"{yum_base}/rhel-10-for-x86_64-appstream-rpms",
+            }
+        else:
+            repo_map = {"ceph-disconnected": yum_base}
+        for name, baseurl in repo_map.items():
+            repo = (
+                f"[{name}]\n"
+                f"name={name} (cephprireg mirror)\n"
+                f"baseurl={baseurl}\n"
+                "enabled=1\n"
+                "gpgcheck=0\n"
+            )
+            node.exec_command(
+                sudo=True,
+                cmd=f"cat > /etc/yum.repos.d/{name}.repo <<'EOF'\n{repo}EOF",
+            )
         node.exec_command(
             sudo=True,
             cmd="subscription-manager config --rhsm.manage_repos=0 || true",
