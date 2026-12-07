@@ -20,6 +20,12 @@ from packaging.version import Version
 
 from cli.utilities.configure import add_centos_epel_repo
 from compute.baremetal import CephBaremetalNode
+from compute.esxi import (
+    CephEsxiNode,
+    DEFAULT_SUBNET as ESXI_DEFAULT_SUBNET,
+    create_esxi_vm,
+    destroy_vms_matching,
+)
 from compute.ibm_vpc import CephVMNodeIBM, get_ibm_service
 from compute.onecloud import (
     CephVMNodeOneCloud,
@@ -196,6 +202,168 @@ def setup_vm_node_baremetal(node, ceph_nodes, **params):
     vm = CephBaremetalNode(**params)
     vm.role = params["role"]
     ceph_nodes[node] = vm
+
+
+def create_esxi_ceph_nodes(cluster_conf, run_id, instances_name=None, inventory=None):
+    """Create private-lab ESXi guests via govc.
+
+    VM create defaults come from ``--inventory`` ``instance.create``
+    (esxi_template, esxi_datastore, esxi_host, vcpu, memory_mb, disk-size,
+    private_key). Cluster conf / per-node keys override inventory. Topology
+    (node roles, no-of-volumes) stays in the cluster conf.
+    """
+    log.info("Creating ESXi private-lab ceph nodes")
+    ceph_cluster = cluster_conf.get("ceph-cluster")
+    if not ceph_cluster:
+        raise NodeError("ESXi: invalid cluster config - missing ceph-cluster")
+
+    # Prefer cluster-embedded inventory path when present (same as other clouds)
+    inv = inventory or {}
+    if ceph_cluster.get("inventory"):
+        inventory_path = os.path.abspath(ceph_cluster.get("inventory"))
+        with open(inventory_path, "r") as inventory_stream:
+            inv = yaml.safe_load(inventory_stream) or {}
+
+    create = ((inv.get("instance") or {}).get("create")) or {}
+
+    esxi_host = (
+        ceph_cluster.get("esxi_host")
+        or create.get("esxi_host")
+        or os.environ.get("ESXI_URL")
+    )
+    template = ceph_cluster.get("esxi_template") or create.get("esxi_template")
+    datastore = ceph_cluster.get("esxi_datastore") or create.get("esxi_datastore")
+    if not esxi_host or not template or not datastore:
+        raise NodeError(
+            "ESXi requires esxi_host, esxi_template, and esxi_datastore from "
+            "--inventory instance.create and/or cluster conf"
+        )
+
+    default_vcpu = int(ceph_cluster.get("vcpu", create.get("vcpu", 4)))
+    default_memory_mb = int(
+        ceph_cluster.get("memory_mb", create.get("memory_mb", 16384))
+    )
+    default_disk_size = int(
+        ceph_cluster.get("disk-size", create.get("disk-size", 20)) or 20
+    )
+    root_key = (
+        ceph_cluster.get("root_private_key")
+        or create.get("private_key")
+        or create.get("root_private_key")
+        or os.environ.get("ESXI_ROOT_KEY")
+        or os.environ.get("ROOT_PRIVATE_KEY")
+    )
+    subnet = (ceph_cluster.get("networks") or {}).get("public", [ESXI_DEFAULT_SUBNET])[
+        0
+    ]
+    cluster_name = ceph_cluster.get("name", "ceph")
+
+    node_keys = sorted(
+        (
+            k
+            for k in ceph_cluster
+            if isinstance(k, str) and k.startswith("node") and k[4:].isdigit()
+        ),
+        key=lambda k: int(k[4:]),
+    )
+    if not node_keys:
+        raise NodeError("ESXi: no nodeN entries found in cluster conf")
+
+    ceph_nodes = dict()
+
+    def _create_one(node_key):
+        node_dict = ceph_cluster.get(node_key) or {}
+        role = RolesContainer(node_dict.get("role"))
+        node_id = node_dict.get("id") or node_key
+        vm_name = generate_node_name(
+            cluster_name, instances_name, run_id, node_key, role
+        )
+        # Keep govc names short and DNS-safe
+        vm_name = vm_name.replace("_", "-")[:62]
+        volume_count = int(
+            node_dict.get("no-of-volumes", ceph_cluster.get("no-of-volumes", 0)) or 0
+        )
+        disk_size = int(
+            node_dict.get("disk-size", default_disk_size) or default_disk_size
+        )
+        vcpu = int(node_dict.get("vcpu", default_vcpu))
+        memory_mb = int(node_dict.get("memory_mb", default_memory_mb))
+        host = node_dict.get("esxi_host") or esxi_host
+        tmpl = node_dict.get("esxi_template") or template
+        store = node_dict.get("esxi_datastore") or datastore
+        key_path = node_dict.get("root_private_key") or root_key
+
+        ip = create_esxi_vm(
+            name=vm_name,
+            esxi_host=host,
+            template=tmpl,
+            datastore=store,
+            vcpu=vcpu,
+            memory_mb=memory_mb,
+            volume_count=volume_count,
+            volume_size_gb=disk_size,
+        )
+        volumes = [f"/dev/vd{chr(ord('b') + i)}" for i in range(volume_count)]
+        params = {
+            "ip": ip,
+            "hostname": vm_name,
+            "root_private_key": key_path,
+            "role": role,
+            "volumes": volumes,
+            "subnet": subnet,
+            "location": node_dict.get("location"),
+            "id": node_id,
+        }
+        vm = CephEsxiNode(**params)
+        vm.role = role
+        ceph_nodes[node_key] = vm
+        log.info("ESXi node %s ready at %s (%s)", node_key, ip, vm_name)
+
+    with parallel() as p:
+        for node_key in node_keys:
+            p.spawn(_create_one, node_key)
+
+    log.info("Done creating ESXi nodes")
+    return ceph_nodes
+
+
+def cleanup_esxi_ceph_nodes(pattern, cluster_conf=None, custom_config=None):
+    """Destroy ESXi VMs whose names contain pattern.
+
+    Uses esxi_host from each cluster in cluster_conf when provided; otherwise
+    ESXI_URL / GOVC_URL environment.
+    """
+    hosts = set()
+    if cluster_conf:
+        for cluster in cluster_conf.get("globals") or []:
+            ceph_cluster = cluster.get("ceph-cluster") or {}
+            host = ceph_cluster.get("esxi_host")
+            if host:
+                hosts.add(host)
+            for key, node in ceph_cluster.items():
+                if (
+                    isinstance(key, str)
+                    and key.startswith("node")
+                    and isinstance(node, dict)
+                    and node.get("esxi_host")
+                ):
+                    hosts.add(node["esxi_host"])
+    overrides = parse_custom_config_list(custom_config)
+    if overrides.get("esxi_host"):
+        hosts.add(overrides["esxi_host"])
+    if not hosts:
+        fallback = os.environ.get("ESXI_URL") or os.environ.get("GOVC_URL")
+        if fallback:
+            hosts.add(fallback)
+    if not hosts:
+        raise NodeError(
+            "ESXi cleanup needs esxi_host in conf or ESXI_URL/GOVC_URL in the environment"
+        )
+    total = 0
+    for host in hosts:
+        total += destroy_vms_matching(pattern, host)
+    log.info("Destroyed %s ESXi VM(s) matching %s", total, pattern)
+    return total
 
 
 def process_ibmc_custom_config(custom_config):

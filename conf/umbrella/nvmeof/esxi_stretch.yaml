@@ -1,0 +1,89 @@
+# ESXi private-lab stretch NVMeoF (tiebreaker + DC1 + DC2)
+# Topology only; template/datastore from --inventory (esxi-rhel-9.8 / esxi-rhel-10.2).
+globals:
+  - ceph-cluster:
+      name: ceph
+      esxi_host: cali023
+      networks:
+        public:
+          - 172.16.200.0/24
+      node1:
+        role:
+          - _admin
+          - mon
+          - mgr
+          - installer
+        location:
+          datacenter: tiebreaker
+      node2:
+        role:
+          - mon
+          - mgr
+          - osd
+        no-of-volumes: 4
+        disk-size: 20
+        location:
+          datacenter: DC1
+      node3:
+        role:
+          - mon
+          - osd
+          - nvmeof-gw
+        no-of-volumes: 4
+        disk-size: 20
+        location:
+          datacenter: DC1
+      node4:
+        role:
+          - osd
+          - nvmeof-gw
+        no-of-volumes: 4
+        disk-size: 20
+        location:
+          datacenter: DC1
+      node5:
+        role:
+          - osd
+          - nvmeof-gw
+        no-of-volumes: 4
+        disk-size: 20
+        location:
+          datacenter: DC1
+      node6:
+        role:
+          - mon
+          - mgr
+          - osd
+        no-of-volumes: 4
+        disk-size: 20
+        location:
+          datacenter: DC2
+      node7:
+        role:
+          - mon
+          - osd
+          - nvmeof-gw
+        no-of-volumes: 4
+        disk-size: 20
+        location:
+          datacenter: DC2
+      node8:
+        role:
+          - osd
+          - nvmeof-gw
+        no-of-volumes: 4
+        disk-size: 20
+        location:
+          datacenter: DC2
+      node9:
+        role:
+          - osd
+          - nvmeof-gw
+        no-of-volumes: 4
+        disk-size: 20
+        location:
+          datacenter: DC2
+      node10:
+        id: node10
+        role:
+          - client

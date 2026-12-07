@@ -1,0 +1,46 @@
+# ESXi private-lab standalone Ceph + NVMeoF deploy
+# Topology only. Template/datastore/sizing come from --inventory (e.g. conf/inventory/esxi-rhel-9.8.yaml).
+# Optional esxi_host here overrides inventory default placement.
+# Port group is always PG-Private-Lab (172.16.200.0/24).
+globals:
+  - ceph-cluster:
+      name: ceph
+      esxi_host: cali023
+      networks:
+        public:
+          - 172.16.200.0/24
+      node1:
+        role:
+          - _admin
+          - installer
+          - mon
+          - mgr
+        no-of-volumes: 4
+        disk-size: 20
+      node2:
+        role:
+          - mon
+          - mgr
+          - osd
+        no-of-volumes: 4
+        disk-size: 20
+      node3:
+        role:
+          - mon
+          - osd
+        no-of-volumes: 4
+        disk-size: 20
+      node4:
+        role:
+          - osd
+          - nvmeof-gw
+        no-of-volumes: 4
+        disk-size: 20
+      node5:
+        role:
+          - nvmeof-gw
+        no-of-volumes: 0
+        disk-size: 20
+      node6:
+        role:
+          - client

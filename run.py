@@ -22,10 +22,12 @@ from ceph.ceph import Ceph, CephNode
 from ceph.clients import WinNode
 from ceph.utils import (
     cleanup_ceph_nodes,
+    cleanup_esxi_ceph_nodes,
     cleanup_ibmc_ceph_nodes,
     create_aws_ceph_nodes,
     create_baremetal_ceph_nodes,
     create_ceph_nodes,
+    create_esxi_ceph_nodes,
     create_ibmc_ceph_nodes,
     create_ocpvirt_ceph_nodes,
     create_onecloud_ceph_nodes,
@@ -67,7 +69,7 @@ A simple test suite wrapper that executes tests based on yaml test configuration
         (--platform <name>)
         (--suite <FILE>)...
         (--global-conf FILE | --cluster-conf FILE)
-        [--cloud <openstack> | <ibmc> | <aws> | <baremetal> | <onecloud> | <ocpvirt>]
+        [--cloud <openstack> | <ibmc> | <aws> | <baremetal> | <onecloud> | <ocpvirt> | <esxi>]
         [--build <name>]
         [--inventory FILE]
         [--ssh-private-key <path>]
@@ -121,7 +123,7 @@ Options:
                                     systems as cephuser
   --ssh-pub-key <path>              Path to the public key authorized for
                                     cephuser and root on the systems
-  --cloud <cloud_type>              cloud type (openstack|ibmc|aws|baremetal|onecloud|ocpvirt) [default: openstack]
+  --cloud <cloud_type>              cloud type (openstack|ibmc|aws|baremetal|onecloud|ocpvirt|esxi) [default: openstack]
   --osp-cred <file>                 openstack credentials as separate file
   --rhbuild <1.3.0>                 ceph downstream version
                                     eg: 1.3.0, 2.0, 2.1 etc
@@ -267,6 +269,12 @@ def create_nodes(
         cleanup_ocpvirt_ceph_nodes(
             osp_cred, instances_name, custom_config=custom_config
         )
+    elif cloud_type == "esxi":
+        cleanup_esxi_ceph_nodes(
+            instances_name or run_id,
+            cluster_conf=conf,
+            custom_config=custom_config,
+        )
 
     ceph_cluster_dict = {}
     clients = []
@@ -302,6 +310,13 @@ def create_nodes(
         elif cloud_type == "ocpvirt":
             ceph_vmnodes = create_ocpvirt_ceph_nodes(
                 cluster, inventory, osp_cred, run_id, instances_name, custom_config
+            )
+        elif cloud_type == "esxi":
+            ceph_vmnodes = create_esxi_ceph_nodes(
+                cluster,
+                run_id,
+                instances_name=instances_name,
+                inventory=inventory,
             )
         elif "baremetal" in cloud_type:
             ceph_vmnodes = create_baremetal_ceph_nodes(cluster)
@@ -343,7 +358,7 @@ def create_nodes(
                 private_key_password = os_cfg.get("private_key_password")
                 private_ip = node.get_private_ip()
                 ceph_nodename = node.node.name
-            elif "baremetal" in cloud_type:
+            elif "baremetal" in cloud_type or cloud_type == "esxi":
                 private_key_path = node.private_key if node.private_key else ""
                 private_ip = node.ip_address
                 ceph_nodename = node.hostname
@@ -424,10 +439,11 @@ def create_nodes(
 
         # Set the network attributes of the cluster
         # ToDo: Support other providers like openstack and IBM-C
-        if "baremetal" in cloud_type:
-            ceph_cluster_dict[cluster_name].networks = deepcopy(
-                cluster.get("ceph-cluster", {}).get("networks", {})
-            )
+        if "baremetal" in cloud_type or cloud_type == "esxi":
+            networks = deepcopy(cluster.get("ceph-cluster", {}).get("networks", {}))
+            if cloud_type == "esxi" and not networks:
+                networks = {"public": ["172.16.200.0/24"]}
+            ceph_cluster_dict[cluster_name].networks = networks
 
     # TODO: refactor cluster dict to cluster list
     log.info("Done creating osp instances")
@@ -664,7 +680,7 @@ def run(args):
 
     ceph_name = None
 
-    if cleanup_name and not osp_cred:
+    if cleanup_name and not osp_cred and cloud_type != "esxi":
         raise Exception("Need cloud credentials to perform cleanup.")
 
     if cleanup_name:
@@ -685,6 +701,12 @@ def run(args):
         elif cloud_type == "ocpvirt":
             cleanup_ocpvirt_ceph_nodes(
                 osp_cred, cleanup_name, custom_config=args.get("--custom-config")
+            )
+        elif cloud_type == "esxi":
+            cleanup_esxi_ceph_nodes(
+                cleanup_name,
+                cluster_conf=None,
+                custom_config=args.get("--custom-config"),
             )
         else:
             log.warning("Unknown cloud type.")
@@ -1076,6 +1098,31 @@ def run(args):
 
         store_cluster_state(ceph_cluster_dict, ceph_clusters_file)
 
+    esxi_disconnected = None
+    if cloud_type == "esxi":
+        from cephci.utils.esxi_disconnected import prepare_esxi_disconnected_build
+
+        extra = []
+        if custom_config_dict:
+            for key in ("nvmeof_image", "extra_image"):
+                if custom_config_dict.get(key):
+                    extra.append(custom_config_dict[key])
+        esxi_disconnected = prepare_esxi_disconnected_build(
+            docker_registry,
+            docker_image,
+            docker_tag,
+            extra_images=extra or None,
+        )
+        docker_registry = esxi_disconnected["registry_url"]
+        docker_insecure_registry = True
+        log.info(
+            "ESXi disconnected registry ready at %s (%s image(s))",
+            docker_registry,
+            len(esxi_disconnected.get("images") or []),
+        )
+        if base_url:
+            esxi_disconnected["yum_repo_base"] = base_url
+
     sys.path.append(os.path.abspath("tests"))
     sys.path.append(os.path.abspath("tests/rados"))
     sys.path.append(os.path.abspath("tests/cephadm"))
@@ -1109,6 +1156,8 @@ def run(args):
     ceph_test_data = dict()
     ceph_test_data["custom-config"] = custom_config
     ceph_test_data["custom-config-file"] = custom_config_file
+    if esxi_disconnected:
+        ceph_test_data["esxi_disconnected"] = esxi_disconnected
 
     # Adding processed custom_config
     ceph_test_data["custom_config_dict"] = deepcopy(custom_config_dict)
@@ -1214,6 +1263,35 @@ def run(args):
             config["ceph_docker_registry"] = docker_registry
             config["ceph_docker_image"] = docker_image
             config["ceph_docker_image_tag"] = docker_tag
+
+            # ESXi disconnected: force IBM private-registry bootstrap args
+            if cloud_type == "esxi" and esxi_disconnected:
+                config["esxi_disconnected"] = esxi_disconnected
+                args_cfg = None
+                if isinstance(config.get("args"), dict):
+                    args_cfg = config["args"]
+                elif isinstance(config.get("steps"), list):
+                    for step in config["steps"]:
+                        step_cfg = (step or {}).get("config") or {}
+                        if step_cfg.get("command") == "bootstrap" and isinstance(
+                            step_cfg.get("args"), dict
+                        ):
+                            args_cfg = step_cfg["args"]
+                            break
+                if args_cfg is not None:
+                    args_cfg.setdefault(
+                        "registry-url", esxi_disconnected["registry_url"]
+                    )
+                    args_cfg.setdefault(
+                        "registry-username",
+                        esxi_disconnected["registry_username"],
+                    )
+                    args_cfg.setdefault(
+                        "registry-password",
+                        esxi_disconnected["registry_password"],
+                    )
+                    args_cfg.setdefault("allow-fqdn-hostname", True)
+                    args_cfg.setdefault("disable-ibm-call-home", True)
 
             # New manifest details
             config["manifest"] = ctm
@@ -1396,6 +1474,12 @@ def run(args):
             elif cloud_type == "ocpvirt":
                 cleanup_ocpvirt_ceph_nodes(
                     osp_cred, instances_name, custom_config=custom_config
+                )
+            elif cloud_type == "esxi":
+                cleanup_esxi_ceph_nodes(
+                    instances_name or run_id,
+                    cluster_conf=conf,
+                    custom_config=custom_config,
                 )
 
         if test.get("recreate-cluster") is True:

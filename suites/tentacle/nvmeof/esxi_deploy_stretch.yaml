@@ -1,0 +1,170 @@
+# ESXi disconnected: stretch-mode Ceph + NVMeoF, 2 subsystems + listeners, no cleanup
+# conf: conf/tentacle/nvmeof/esxi_stretch.yaml
+tests:
+  - test:
+      name: Install ceph pre-requisites
+      desc: installation of ceph pre-requisites
+      module: install_prereq.py
+      abort-on-fail: true
+
+  - test:
+      name: setup ESXi disconnected registry access
+      desc: Point guests at cephprireg private registry and yum mirror
+      module: setup_esxi_disconnected.py
+      abort-on-fail: true
+
+  - test:
+      name: Cephadm Bootstrap with apply-spec
+      desc: Bootstrap with host location attributes (DC1, DC2, tiebreaker)
+      module: test_bootstrap.py
+      destroy-cluster: false
+      abort-on-fail: true
+      config:
+        command: bootstrap
+        args:
+          mon-ip: node1
+          orphan-initial-daemons: true
+          skip-dashboard: true
+          allow-fqdn-hostname: true
+          disable-ibm-call-home: true
+          apply-spec:
+            - service_type: host
+              address: true
+              labels: apply-all-labels
+              nodes:
+                - node1
+            - service_type: host
+              address: true
+              labels: apply-all-labels
+              nodes:
+                - node2
+                - node3
+                - node4
+                - node5
+              location:
+                root: default
+                datacenter: DC1
+            - service_type: host
+              address: true
+              labels: apply-all-labels
+              nodes:
+                - node6
+                - node7
+                - node8
+                - node9
+              location:
+                root: default
+                datacenter: DC2
+            - service_type: mon
+              spec:
+                crush_locations:
+                  node1:
+                    - datacenter=tiebreaker
+                  node2:
+                    - datacenter=DC1
+                  node3:
+                    - datacenter=DC1
+                  node6:
+                    - datacenter=DC2
+                  node7:
+                    - datacenter=DC2
+              placement:
+                label: mon
+            - service_type: mgr
+              placement:
+                label: mgr
+
+  - test:
+      name: Service deployment with spec
+      desc: Add OSD services using spec file
+      module: test_cephadm.py
+      destroy-cluster: false
+      abort-on-fail: true
+      config:
+        steps:
+          - config:
+              command: apply_spec
+              service: orch
+              validate-spec-services: true
+              specs:
+                - service_type: osd
+                  service_id: all-available-devices
+                  placement:
+                    label: osd
+                  spec:
+                    data_devices:
+                      all: "true"
+
+  - test:
+      name: Deploy Two-Site Stretch Cluster with Tie-Breaker
+      desc: Enable stretch mode on the tie-breaker mon
+      module: test_ceph_nvmeof_stretch_cluster.py
+      destroy-cluster: false
+      abort-on-fail: true
+      config:
+        test_case: deploy_stretch
+        stretch_rule_name: stretch_rule
+        tiebreaker_mon_site_name: tiebreaker
+        stretch_bucket: datacenter
+
+  - test:
+      name: Configure Ceph client for NVMe tests
+      desc: Setup client on node10
+      module: test_client.py
+      destroy-cluster: false
+      abort-on-fail: true
+      config:
+        command: add
+        id: client.1
+        nodes:
+          - node10
+        install_packages:
+          - ceph-common
+          - ceph-base
+        copy_admin_keyring: true
+
+  - test:
+      name: Deploy NVMe service and configure two subsystems
+      desc: Deploy NVMe gateways and create 2 subsystems with listeners only
+      module: test_nvmeof_deploy_subsystems.py
+      destroy-cluster: false
+      abort-on-fail: true
+      config:
+        rbd_pool: rbd
+        nvme_metadata_pool: rbd
+        gw_group: gw_group1
+        gw_nodes:
+          - node3
+          - node4
+          - node5
+          - node7
+          - node8
+          - node9
+        do_not_create_image: true
+        rep-pool-only: true
+        rep_pool_config:
+          pool: rbd
+        install: true
+        subsystems:
+          - nqn: nqn.2016-06.io.spdk:stretch1
+            serial: "1"
+            listener_port: 4420
+            listeners:
+              - node3
+              - node4
+              - node5
+              - node7
+              - node8
+              - node9
+            allow_host: "*"
+          - nqn: nqn.2016-06.io.spdk:stretch2
+            serial: "2"
+            listener_port: 4421
+            listeners:
+              - node3
+              - node4
+              - node5
+              - node7
+              - node8
+              - node9
+            allow_host: "*"

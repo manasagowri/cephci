@@ -1,0 +1,20 @@
+---
+# ESXi private-lab inventory for RHEL 9.8 guests.
+# Selected via: run.py --cloud esxi --inventory conf/inventory/esxi-rhel-9.8.yaml
+# Cluster conf still supplies topology (nodes/roles) and optional esxi_host overrides.
+version_id: 9.8
+id: rhel
+instance:
+  create:
+    # govc clone source VM / template name on the ESXi host or vCenter
+    esxi_template: REPLACE_RHEL98_TEMPLATE
+    # Datastore that holds the clone and extra disks
+    esxi_datastore: REPLACE_DATASTORE
+    # Default ESXi host (cluster conf esxi_host overrides this)
+    esxi_host: cali023
+    vcpu: 4
+    memory_mb: 16384
+    # Default size (GB) for each extra disk created from no-of-volumes
+    disk-size: 20
+    # SSH private key authorized on the template (or set ESXI_ROOT_KEY)
+    private_key: ~/.ssh/id_rsa

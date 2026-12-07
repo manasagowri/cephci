@@ -1,0 +1,76 @@
+# ESXi private-lab dual-cluster RBD snapshot mirroring + NVMeoF
+# Topology only. Use --inventory for template/datastore/sizing; esxi_host overrides inventory placement per cluster.
+globals:
+  - ceph-cluster:
+      name: ceph-rbd1
+      esxi_host: cali023
+      networks:
+        public:
+          - 172.16.200.0/24
+      node1:
+        role:
+          - _admin
+          - mon
+          - mgr
+          - installer
+      node2:
+        role:
+          - client
+      node3:
+        role:
+          - osd
+          - mon
+          - mgr
+        no-of-volumes: 4
+        disk-size: 20
+      node4:
+        role:
+          - osd
+          - mon
+          - nvmeof
+        no-of-volumes: 4
+        disk-size: 20
+      node5:
+        role:
+          - osd
+          - rbd-mirror
+          - nvmeof
+        no-of-volumes: 4
+        disk-size: 20
+
+  - ceph-cluster:
+      name: ceph-rbd2
+      esxi_host: cali024
+      networks:
+        public:
+          - 172.16.200.0/24
+      node1:
+        role:
+          - _admin
+          - mon
+          - mgr
+          - installer
+      node2:
+        role:
+          - client
+      node3:
+        role:
+          - osd
+          - mon
+          - mgr
+        no-of-volumes: 4
+        disk-size: 20
+      node4:
+        role:
+          - osd
+          - mon
+          - nvmeof
+        no-of-volumes: 4
+        disk-size: 20
+      node5:
+        role:
+          - osd
+          - rbd-mirror
+          - nvmeof
+        no-of-volumes: 4
+        disk-size: 20
