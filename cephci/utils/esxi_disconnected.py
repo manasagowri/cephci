@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from pathlib import Path
 from typing import Iterable, List, Optional
 
 from compute.esxi import discover_cephprireg_private_ip
@@ -186,6 +187,19 @@ def prepare_esxi_disconnected_build(
     return mirror_images_to_local_registry(images)
 
 
+def _registry_ca_pem() -> Optional[str]:
+    """Return the private-registry CA PEM from the runner if present."""
+    candidates = [
+        os.environ.get("REGISTRY_CA_PATH", "").strip(),
+        "/data/ceph-mirror/registry-certs/domain.crt",
+        "/data/ceph-mirror/registry-certs/domain.cert",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return Path(path).read_text()
+    return None
+
+
 def configure_guest_for_private_registry(
     node,
     registry_host: str,
@@ -197,7 +211,10 @@ def configure_guest_for_private_registry(
 ) -> None:
     """Point a cluster guest at cephprireg registry (+ optional yum mirror)."""
     registry = f"{registry_host}:{registry_port}"
-    hosts_lines = [f"{registry_host} cephprireg"]
+    hosts_lines = [
+        f"{registry_host} cephprireg",
+        f"{registry_host} {registry}",
+    ]
     if host_map:
         for name, ip in host_map.items():
             hosts_lines.append(f"{ip} {name}")
@@ -210,12 +227,48 @@ def configure_guest_for_private_registry(
         ),
     )
 
-    # Trust + login for pulls during bootstrap
+    # Install registry CA so cephadm/podman pulls verify TLS without
+    # --tls-verify=false (cephadm does not pass that flag).
+    ca_pem = _registry_ca_pem()
+    if ca_pem:
+        for dest_dir in (
+            f"/etc/containers/certs.d/{registry}",
+            "/etc/containers/certs.d/cephprireg:5000",
+        ):
+            node.exec_command(sudo=True, cmd=f"mkdir -p {dest_dir}")
+            node.exec_command(
+                sudo=True,
+                cmd=f"cat > {dest_dir}/ca.crt <<'EOF'\n{ca_pem}EOF",
+            )
+        node.exec_command(
+            sudo=True,
+            cmd=(
+                "cat > /etc/pki/ca-trust/source/anchors/cephprireg-registry.crt "
+                f"<<'EOF'\n{ca_pem}EOF\n"
+                "update-ca-trust || true"
+            ),
+        )
+    else:
+        LOG.warning(
+            "No registry CA found on runner; configuring %s as insecure", registry
+        )
+
+    # Also mark the private registry insecure as a fallback for self-signed TLS.
     node.exec_command(
         sudo=True,
-        cmd=f"mkdir -p /etc/containers/certs.d/{registry}",
+        cmd=(
+            "mkdir -p /etc/containers/registries.conf.d && "
+            "cat > /etc/containers/registries.conf.d/cephprireg.conf <<'EOF'\n"
+            "[[registry]]\n"
+            f'location = "{registry}"\n'
+            "insecure = true\n"
+            "\n"
+            "[[registry]]\n"
+            'location = "cephprireg:5000"\n'
+            "insecure = true\n"
+            "EOF"
+        ),
     )
-    # Prefer existing CA from registry host if present locally and scp'd by suite
     node.exec_command(
         sudo=True,
         cmd=(
