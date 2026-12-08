@@ -7,6 +7,7 @@ registry and an optional HTTP yum/dnf mirror.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -275,6 +276,27 @@ def configure_guest_for_private_registry(
             f"podman login {registry} -u {registry_username} -p {registry_password} "
             f"--tls-verify=false || true"
         ),
+    )
+    # podman login stores creds under XDG_RUNTIME_DIR; cephadm inventory/OSD
+    # deploy needs a persistent auth file readable outside that session.
+    auth_b64 = base64.b64encode(
+        f"{registry_username}:{registry_password}".encode()
+    ).decode()
+    auth_payload = json.dumps({"auths": {registry: {"auth": auth_b64}}})
+    node.exec_command(
+        sudo=True,
+        cmd=(
+            "mkdir -p /etc/containers /root/.config/containers && "
+            f"cat > /etc/containers/auth.json <<'EOF'\n{auth_payload}\nEOF\n"
+            "cp /etc/containers/auth.json /root/.config/containers/auth.json && "
+            "chmod 600 /etc/containers/auth.json "
+            "/root/.config/containers/auth.json"
+        ),
+    )
+    # Match cephadm's lowercased host inventory names.
+    node.exec_command(
+        sudo=True,
+        cmd="hostnamectl set-hostname $(hostname -s | tr '[:upper:]' '[:lower:]') || true",
     )
 
     if yum_repo_base:

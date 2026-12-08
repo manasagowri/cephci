@@ -1,5 +1,9 @@
 # ESXi disconnected: stretch-mode Ceph + NVMeoF, 2 subsystems + listeners, no cleanup
 # conf: conf/umbrella/nvmeof/esxi_stretch.yaml
+#
+# Hosts cannot be added during bootstrap apply-spec on ESXi: the installer cannot
+# ssh-copy-id ceph.pub to peers (no shared private key on the guest). Bootstrap
+# only the installer, let cephadm distribute ceph.pub, then apply DC hosts + OSDs.
 tests:
   - test:
       name: Install ceph pre-requisites
@@ -18,7 +22,7 @@ tests:
 
   - test:
       name: Cephadm Bootstrap with apply-spec
-      desc: Bootstrap with host location attributes (DC1, DC2, tiebreaker)
+      desc: Bootstrap installer only (DC host add comes after ceph.pub distribute)
       module: test_bootstrap.py
       destroy-cluster: false
       abort-on-fail: true
@@ -36,28 +40,6 @@ tests:
               labels: apply-all-labels
               nodes:
                 - node1
-            - service_type: host
-              address: true
-              labels: apply-all-labels
-              nodes:
-                - node2
-                - node3
-                - node4
-                - node5
-              location:
-                root: default
-                datacenter: DC1
-            - service_type: host
-              address: true
-              labels: apply-all-labels
-              nodes:
-                - node6
-                - node7
-                - node8
-                - node9
-              location:
-                root: default
-                datacenter: DC2
             - service_type: mon
               spec:
                 crush_locations:
@@ -78,13 +60,46 @@ tests:
                 label: mgr
 
   - test:
-      name: Service deployment with spec
-      desc: Add OSD services using spec file
+      name: Registry login for cephadm
+      desc: Persist private-registry credentials in mgr for peer image pulls
+      module: esxi_cephadm_registry_login.py
+      destroy-cluster: false
+      abort-on-fail: true
+
+  - test:
+      name: Add stretch hosts with location labels
+      desc: Apply DC1/DC2 hosts after ceph.pub is distributed; OSD placement uses label osd
       module: test_cephadm.py
       destroy-cluster: false
       abort-on-fail: true
       config:
         steps:
+          - config:
+              command: apply_spec
+              service: orch
+              specs:
+                - service_type: host
+                  address: true
+                  labels: apply-all-labels
+                  nodes:
+                    - node2
+                    - node3
+                    - node4
+                    - node5
+                  location:
+                    root: default
+                    datacenter: DC1
+                - service_type: host
+                  address: true
+                  labels: apply-all-labels
+                  nodes:
+                    - node6
+                    - node7
+                    - node8
+                    - node9
+                  location:
+                    root: default
+                    datacenter: DC2
           - config:
               command: apply_spec
               service: orch
@@ -97,6 +112,10 @@ tests:
                   spec:
                     data_devices:
                       all: "true"
+          - config:
+              command: shell
+              args:
+                - "ceph osd tree"
 
   - test:
       name: Deploy Two-Site Stretch Cluster with Tie-Breaker
@@ -121,14 +140,16 @@ tests:
         id: client.1
         nodes:
           - node10
+        # ceph-base needs selinux-policy-base not present on the private yum mirror
         install_packages:
           - ceph-common
-          - ceph-base
         copy_admin_keyring: true
 
   - test:
       name: Deploy NVMe service and configure two subsystems
-      desc: Deploy NVMe gateways and create 2 subsystems with listeners only
+      desc: >
+        Deploy NVMe gateways, create 2 subsystems with listeners, and set
+        stretch GW locations (DC1/DC2) so namespaces can use location affinity.
       module: test_nvmeof_deploy_subsystems.py
       destroy-cluster: false
       abort-on-fail: true
@@ -143,6 +164,18 @@ tests:
           - node7
           - node8
           - node9
+        # Required for stretch namespace create/manage (ceph nvme-gw set-location)
+        location:
+          DC1:
+            gw_nodes:
+              - node3
+              - node4
+              - node5
+          DC2:
+            gw_nodes:
+              - node7
+              - node8
+              - node9
         do_not_create_image: true
         rep-pool-only: true
         rep_pool_config:

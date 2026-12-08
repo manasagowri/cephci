@@ -71,6 +71,17 @@ def ensure_deploy_key(private_key_path: str | None = None) -> str:
     return path
 
 
+def _ssh_exec_checked(client: paramiko.SSHClient, cmd: str) -> str:
+    """Run ``cmd`` over an open Paramiko client and require exit status 0."""
+    _stdin, stdout, stderr = client.exec_command(cmd)
+    rc = stdout.channel.recv_exit_status()
+    out = stdout.read().decode(errors="replace")
+    err = stderr.read().decode(errors="replace")
+    if rc != 0:
+        raise EsxiPlanError(f"Remote command failed (rc={rc}): {cmd}\n{err or out}")
+    return out
+
+
 def authorize_key_with_password(
     ip: str,
     password: str,
@@ -78,11 +89,12 @@ def authorize_key_with_password(
     username: str = "root",
     timeout: int = 120,
 ) -> None:
-    """Install ``public_key`` on the guest using root password auth once.
+    """Install ``public_key`` for root and cephuser using password auth once.
 
     CephCI SSH is key-only after this; password is only for first access to
     templates that ship without the runner's authorized_keys.
     """
+    key = public_key.strip()
     end = time.time() + timeout
     last_err: Exception | None = None
     while time.time() < end:
@@ -97,19 +109,31 @@ def authorize_key_with_password(
                 look_for_keys=False,
                 timeout=15,
             )
-            cmd = (
-                "mkdir -p /root/.ssh && chmod 700 /root/.ssh && "
-                "touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && "
-                f"grep -qxF {json.dumps(public_key.strip())} /root/.ssh/authorized_keys || "
-                f"echo {json.dumps(public_key.strip())} >> /root/.ssh/authorized_keys"
+            # Single script: root key + cephuser account/key, then verify.
+            cmd = f"""set -euo pipefail
+KEY={json.dumps(key)}
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys
+grep -qxF "$KEY" /root/.ssh/authorized_keys || echo "$KEY" >> /root/.ssh/authorized_keys
+id -u cephuser >/dev/null 2>&1 || useradd -m -s /bin/bash cephuser
+mkdir -p /home/cephuser
+install -d -m 700 -o cephuser -g cephuser /home/cephuser/.ssh
+touch /home/cephuser/.ssh/authorized_keys
+chmod 600 /home/cephuser/.ssh/authorized_keys
+chown cephuser:cephuser /home/cephuser/.ssh/authorized_keys
+grep -qxF "$KEY" /home/cephuser/.ssh/authorized_keys || echo "$KEY" >> /home/cephuser/.ssh/authorized_keys
+chown -R cephuser:cephuser /home/cephuser/.ssh
+echo 'cephuser ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/cephuser
+chmod 440 /etc/sudoers.d/cephuser
+grep -qxF "$KEY" /root/.ssh/authorized_keys
+grep -qxF "$KEY" /home/cephuser/.ssh/authorized_keys
+test -d /home/cephuser/.ssh
+"""
+            _ssh_exec_checked(client, cmd)
+            LOG.info(
+                "Authorized deploy key for root and cephuser on %s via password bootstrap",
+                ip,
             )
-            _stdin, stdout, stderr = client.exec_command(cmd)
-            rc = stdout.channel.recv_exit_status()
-            if rc != 0:
-                raise EsxiPlanError(
-                    f"Failed to authorize key on {ip}: {stderr.read().decode()}"
-                )
-            LOG.info("Authorized deploy key on %s via password bootstrap", ip)
             return
         except Exception as exc:  # noqa: BLE001
             last_err = exc
@@ -425,30 +449,54 @@ class CephEsxiNode:
             private_key_file_path=self.private_key,
         )
         self.rssh = self.root_connection.get_client
-        # Templates often already have cephuser; still install the deploy key.
+        # Password bootstrap already installs cephuser's key; re-verify over
+        # root key auth and repair if the guest raced during first boot.
         self._ensure_cephuser()
+        _ssh_exec_checked(self.rssh(), "touch /ceph-qa-ready")
 
-        self.rssh().exec_command(
-            'echo "cephuser ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/cephuser'
-        )
-        self.rssh().exec_command(command="touch /ceph-qa-ready")
+    def _ensure_cephuser(self, name: str = "cephuser", attempts: int = 5) -> None:
+        """Create cephuser if needed and always authorize the deploy key.
 
-    def _ensure_cephuser(self, name: str = "cephuser") -> None:
-        """Create cephuser if needed and always authorize the deploy key."""
+        Paramiko ``exec_command`` does not raise on non-zero exit; always check
+        ``recv_exit_status`` and verify the authorized_keys file exists.
+        """
+        pub = Path(f"{self.private_key}.pub")
+        if not pub.exists():
+            ensure_deploy_key(self.private_key)
+        key = pub.read_text().strip()
         LOG.info("Ensuring %s account and deploy key on %s", name, self.ip_address)
-        self.rssh().exec_command(
-            command=(
-                f"id -u {name} >/dev/null 2>&1 || "
-                f"useradd -m -s /bin/bash {name}"
-            )
-        )
-        self.rssh().exec_command(
-            command=(
-                f"install -d -m 700 -o {name} -g {name} /home/{name}/.ssh && "
-                f"install -m 600 -o {name} -g {name} /root/.ssh/authorized_keys "
-                f"/home/{name}/.ssh/authorized_keys && "
-                f"chown -R {name}:{name} /home/{name}"
-            )
+        cmd = f"""set -euo pipefail
+KEY={json.dumps(key)}
+id -u {name} >/dev/null 2>&1 || useradd -m -s /bin/bash {name}
+mkdir -p /home/{name}
+install -d -m 700 -o {name} -g {name} /home/{name}/.ssh
+touch /home/{name}/.ssh/authorized_keys
+chmod 600 /home/{name}/.ssh/authorized_keys
+chown {name}:{name} /home/{name}/.ssh/authorized_keys
+grep -qxF "$KEY" /home/{name}/.ssh/authorized_keys || echo "$KEY" >> /home/{name}/.ssh/authorized_keys
+chown -R {name}:{name} /home/{name}/.ssh
+echo '{name} ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/{name}
+chmod 440 /etc/sudoers.d/{name}
+test -s /home/{name}/.ssh/authorized_keys
+grep -qxF "$KEY" /home/{name}/.ssh/authorized_keys
+"""
+        last_err: Exception | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                _ssh_exec_checked(self.rssh(), cmd)
+                return
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                LOG.warning(
+                    "cephuser key install on %s failed (attempt %s/%s): %s",
+                    self.ip_address,
+                    attempt,
+                    attempts,
+                    exc,
+                )
+                time.sleep(3)
+        raise EsxiPlanError(
+            f"Failed to install deploy key for {name} on {self.ip_address}: {last_err}"
         )
 
     def shutdown(self, wait: bool = False) -> None:

@@ -287,8 +287,9 @@ def create_esxi_ceph_nodes(cluster_conf, run_id, instances_name=None, inventory=
         vm_name = generate_node_name(
             cluster_name, instances_name, run_id, node_key, role
         )
-        # Keep govc names short and DNS-safe
-        vm_name = vm_name.replace("_", "-")[:62]
+        # Keep govc names short and DNS-safe. Lowercase: cephadm host inventory
+        # normalizes names to lowercase, and case-mismatched add_hosts fails verify.
+        vm_name = vm_name.replace("_", "-").lower()[:62]
         volume_count = int(
             node_dict.get("no-of-volumes", ceph_cluster.get("no-of-volumes", 0)) or 0
         )

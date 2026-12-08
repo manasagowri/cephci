@@ -677,6 +677,13 @@ class BootstrapMixin:
 
                 images_dict[key] = normalize_container_image(value)
 
+        # Disconnected ESXi: rewrite monitoring/nvmeof images onto the private
+        # registry host so guests never pull preprod.icr.io / CDN.
+        private_registry = None
+        esxi_info = (self.config or {}).get("esxi_disconnected") or {}
+        if esxi_info.get("registry_url"):
+            private_registry = esxi_info["registry_url"]
+
         ignore_images = ["cephcsi", "nvmeof_cli", "crimson"]
         check_ignored_images = lambda image: image in ignore_images
         for image, value in images_dict.items():
@@ -684,6 +691,8 @@ class BootstrapMixin:
             if check_ignored_images(_image):
                 continue
             value = normalize_container_image(value)
+            if private_registry and value and "/" in value:
+                value = f"{private_registry}/{value.split('/', 1)[1]}"
             cmd = "cephadm shell -- ceph config set mgr"
             cmd += f" mgr/cephadm/container_image_{_image} {value}"
             self.installer.exec_command(sudo=True, cmd=cmd)

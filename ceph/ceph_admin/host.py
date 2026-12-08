@@ -108,8 +108,9 @@ class Host(MaintenanceMixin, Orch):
         # Add host
         self.shell(args=cmd)
 
-        # validate host existence
-        if ceph_node.hostname not in self.fetch_host_names():
+        # validate host existence (cephadm lowercases hostnames)
+        host_names = {h.lower() for h in self.fetch_host_names()}
+        if ceph_node.hostname.lower() not in host_names:
             raise HostOpFailure(
                 f"Hostname verify failure. Expected {ceph_node.hostname}"
             )
@@ -408,8 +409,9 @@ class Host(MaintenanceMixin, Orch):
             labels (List): list of labels
         """
         nodes, _ = self.list()
+        needle = (node_name or "").lower()
         for node in json.loads(nodes):
-            if node_name in node["hostname"]:
+            if needle in node["hostname"].lower():
                 return node["labels"]
         return []
 
@@ -444,8 +446,9 @@ class Host(MaintenanceMixin, Orch):
             ip_address (Str): IP address of host name
         """
         out, _ = self.list()
+        needle = (node_name or "").lower()
         for node in json.loads(out):
-            if node_name in node["hostname"]:
+            if needle in node["hostname"].lower():
                 return node["addr"]
 
         return None

@@ -1,5 +1,10 @@
-# ESXi disconnected: dual-cluster Ceph + NVMeoF + RBD snapshot mirroring, no cleanup
+# ESXi disconnected: dual-cluster Ceph + NVMeoF + RBD consistency-group mirroring, no cleanup
 # conf: conf/umbrella/nvmeof/esxi_rbd_mirror.yaml
+#
+# Leaves a CG-mirrored bed ready for ESXi / SRA:
+#   - peer bootstrap (two-way, image-mode pool, snapshot)
+#   - consistency group with mirrored RBD images + group snap schedule
+#   - NVMe GWs, subsystems, listeners, and namespaces for those images on both sites
 tests:
   - test:
       name: setup install pre-requisites for both clusters
@@ -100,6 +105,18 @@ tests:
       name: deploy primary and secondary clusters
 
   - test:
+      name: Registry login for cephadm
+      desc: Persist private-registry credentials in mgr for peer image pulls
+      module: esxi_cephadm_registry_login.py
+      destroy-cluster: false
+      abort-on-fail: true
+      clusters:
+        ceph-rbd1:
+          config: {}
+        ceph-rbd2:
+          config: {}
+
+  - test:
       abort-on-fail: true
       clusters:
         ceph-rbd1:
@@ -156,6 +173,10 @@ tests:
       clusters:
         ceph-rbd1:
           config:
+            # Consistency-group snapshot mirroring for SRA
+            # CG snapshot mirroring (group auto-named group_<pool> by create_mirror_group)
+            cg_mirror: true
+            mirror_level: group
             rep-pool-only: true
             poolname: rbd
             mode: image
@@ -163,12 +184,13 @@ tests:
             way: two-way
             peer_mode: bootstrap
             rbd_client: client.admin
+            cleanup: false
             image_config:
-              count: 2
-              secondary_count: 1
+              count: 3
+              secondary_count: 0
               size: 10G
               snapshot_interval: 2m
-              snapshot_level: image
+              snapshot_level: group
             primary_nvme_config:
               rep-pool-only: true
               rep_pool_config:
@@ -215,6 +237,9 @@ tests:
                       size: 2G
         ceph-rbd2:
           config:
+            # CG snapshot mirroring (group auto-named group_<pool> by create_mirror_group)
+            cg_mirror: true
+            mirror_level: group
             rep-pool-only: true
             poolname: rbd
             mode: image
@@ -222,12 +247,13 @@ tests:
             way: two-way
             peer_mode: bootstrap
             rbd_client: client.admin
+            cleanup: false
             image_config:
-              count: 2
-              secondary_count: 1
-              size: 2G
+              count: 3
+              secondary_count: 0
+              size: 10G
               snapshot_interval: 2m
-              snapshot_level: image
+              snapshot_level: group
             primary_nvme_config:
               rep-pool-only: true
               rep_pool_config:
@@ -272,7 +298,9 @@ tests:
                   bdevs:
                     - count: 0
                       size: 2G
-      desc: Establish RBD snapshot mirroring and NVMeoF on both clusters; no cleanup
+      desc: >
+        Establish CG snapshot mirroring (group + images + schedule), deploy NVMeoF
+        on both clusters with subsystems/listeners/namespaces; leave running for ESXi/SRA
       destroy-cluster: false
       module: test_nvmeof_rbd_mirror.py
-      name: NVMeoF RBD Mirror snapshot-based setup
+      name: NVMeoF RBD consistency-group mirror setup

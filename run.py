@@ -362,6 +362,12 @@ def create_nodes(
                 private_key_path = node.private_key if node.private_key else ""
                 private_ip = node.ip_address
                 ceph_nodename = node.hostname
+                # Enable connect()-time key repair for ESXi deploy key.
+                if cloud_type == "esxi" and not ssh_pub_key and private_key_path:
+                    pub_path = f"{os.path.expanduser(private_key_path)}.pub"
+                    if os.path.isfile(pub_path):
+                        with open(pub_path, "r") as pub_fh:
+                            ssh_pub_key = pub_fh.read().strip() or ssh_pub_key
             elif cloud_type == "ibmc":
                 glbs = osp_cred.get("globals")
                 ibmc = glbs.get("ibm-credentials")
@@ -1132,7 +1138,7 @@ def run(args):
         ibm_ceph_repo = (
             os.environ.get("IBM_CEPH_REPO_BASE")
             or esxi_disconnected.get("ibm_ceph_repo_base")
-            or f"http://{private_ip}/repo/IBM-CEPH-9.10.0-202611292035.ci.0"
+            or f"http://{private_ip}/repo/IBM-CEPH-9.10.0-202612070145.ci.0"
         ).rstrip("/")
         esxi_disconnected["yum_repo_base"] = yum_repo_base
         esxi_disconnected["ibm_ceph_repo_base"] = ibm_ceph_repo
