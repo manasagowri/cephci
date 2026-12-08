@@ -362,6 +362,12 @@ def create_nodes(
                 private_key_path = node.private_key if node.private_key else ""
                 private_ip = node.ip_address
                 ceph_nodename = node.hostname
+                # Enable connect()-time key repair for ESXi deploy key.
+                if cloud_type == "esxi" and not ssh_pub_key and private_key_path:
+                    pub_path = f"{os.path.expanduser(private_key_path)}.pub"
+                    if os.path.isfile(pub_path):
+                        with open(pub_path, "r") as pub_fh:
+                            ssh_pub_key = pub_fh.read().strip() or ssh_pub_key
             elif cloud_type == "ibmc":
                 glbs = osp_cred.get("globals")
                 ibmc = glbs.get("ibm-credentials")
