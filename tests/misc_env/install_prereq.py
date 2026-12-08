@@ -427,18 +427,29 @@ def _setup_esxi_yum_mirrors(ceph, test_data=None, config=None):
         or os.environ.get("CEPHPRIREG_PRIVATE_IP")
         or "172.16.200.2"
     )
+    def _http_mirror(url):
+        if not url:
+            return None
+        url = url.strip().rstrip("/")
+        # Reject compose .repo files and external https mirrors.
+        if url.endswith(".repo") or url.startswith("https://"):
+            return None
+        if url.startswith("http://"):
+            return url
+        return None
+
     yum_base = (
-        config.get("yum_repo_base")
-        or info.get("yum_repo_base")
-        or os.environ.get("YUM_REPO_BASE")
+        _http_mirror(os.environ.get("YUM_REPO_BASE"))
+        or _http_mirror(config.get("yum_repo_base"))
+        or _http_mirror(info.get("yum_repo_base"))
         or f"http://{private_ip}/repo/yum-repo"
-    ).rstrip("/")
+    )
     ceph_repo = (
-        config.get("ibm_ceph_repo_base")
-        or info.get("ibm_ceph_repo_base")
-        or os.environ.get("IBM_CEPH_REPO_BASE")
+        _http_mirror(os.environ.get("IBM_CEPH_REPO_BASE"))
+        or _http_mirror(config.get("ibm_ceph_repo_base"))
+        or _http_mirror(info.get("ibm_ceph_repo_base"))
         or f"http://{private_ip}/repo/IBM-CEPH-9.10.0-202611292035.ci.0"
-    ).rstrip("/")
+    )
 
     repos = {
         "rhel-baseos": f"{yum_base}/rhel-10-for-x86_64-baseos-rpms",

@@ -1120,8 +1120,25 @@ def run(args):
             docker_registry,
             len(esxi_disconnected.get("images") or []),
         )
-        if base_url:
-            esxi_disconnected["yum_repo_base"] = base_url
+        # Guests have no route to S3/CDN. Keep yum mirrors on cephprireg and
+        # rewrite base_url so bootstrap/setup_cluster_access use the local IBM
+        # Ceph repo instead of the external compose URL.
+        private_ip = esxi_disconnected["cephprireg_private_ip"]
+        yum_repo_base = (
+            os.environ.get("YUM_REPO_BASE")
+            or esxi_disconnected.get("yum_repo_base")
+            or f"http://{private_ip}/repo/yum-repo"
+        ).rstrip("/")
+        ibm_ceph_repo = (
+            os.environ.get("IBM_CEPH_REPO_BASE")
+            or esxi_disconnected.get("ibm_ceph_repo_base")
+            or f"http://{private_ip}/repo/IBM-CEPH-9.10.0-202611292035.ci.0"
+        ).rstrip("/")
+        esxi_disconnected["yum_repo_base"] = yum_repo_base
+        esxi_disconnected["ibm_ceph_repo_base"] = ibm_ceph_repo
+        base_url = ibm_ceph_repo
+        log.info("ESXi yum mirror base: %s", yum_repo_base)
+        log.info("ESXi IBM Ceph repo: %s", ibm_ceph_repo)
 
     sys.path.append(os.path.abspath("tests"))
     sys.path.append(os.path.abspath("tests/rados"))
